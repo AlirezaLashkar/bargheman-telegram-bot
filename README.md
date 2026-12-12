@@ -129,3 +129,9 @@ python -m unittest discover -s tests -v
 
 - **Never commit** `config.json`, `session.json`, or `logs/` — they contain your Telegram bot token, phone number, JWT token, and electricity bill IDs. All three are listed in `.gitignore`.
 - Before pushing to GitHub, verify `git status` only tracks source/template files (`config.example.json`, `*.py`, `*.bat`, `*.ps1`, `README*.md`).
+
+---
+
+## 📄 License
+
+This project is licensed under the [MIT License](LICENSE).
