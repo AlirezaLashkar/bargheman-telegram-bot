@@ -1,0 +1,232 @@
+"""Unit tests for Bargheman Telegram outage bot."""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta, timezone
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import MagicMock, patch
+
+from bargheman_client import (
+    AuthExpiredError,
+    BarghemanClient,
+    BarghemanSessionData,
+    _extract_user_from_storage,
+)
+from jalali import format_jalali, gregorian_to_jalali, to_english_digits, to_persian_digits
+from main import cmd_run
+from telegram_notifier import (
+    BillOutageReport,
+    TelegramNotifier,
+    format_blackout_report,
+    split_telegram_message,
+)
+
+
+class JalaliTests(unittest.TestCase):
+    def test_known_dates(self) -> None:
+        # 2026-03-21 is 1405/01/01 (Nowruz 1405)
+        self.assertEqual(gregorian_to_jalali(2026, 3, 21), (1405, 1, 1))
+        # 2026-12-12 is 1405/09/21
+        self.assertEqual(format_jalali(date(2026, 12, 12)), "1405/09/21")
+        # 2025-03-20 is 1403/12/30 (1403 leap year)
+        self.assertEqual(gregorian_to_jalali(2025, 3, 20), (1403, 12, 30))
+
+    def test_digit_conversions(self) -> None:
+        self.assertEqual(to_persian_digits("1405/09/21"), "۱۴۰۵/۰۹/۲۱")
+        self.assertEqual(to_english_digits("۱۲۳۴۵٦٧٨٩٠"), "1234567890")
+
+
+class SessionAndProxyTests(unittest.TestCase):
+    def test_extract_user_from_storage(self) -> None:
+        future = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
+        raw = json.dumps(
+            {
+                "userInfo": {"mobile": "09120000000"},
+                "_token": "jwt.abc.xyz",
+                "_tokenExpirationDate": future,
+            }
+        )
+        session = _extract_user_from_storage(raw)
+        self.assertIsNotNone(session)
+        assert session is not None
+        self.assertEqual(session.token, "jwt.abc.xyz")
+        self.assertEqual(session.mobile, "09120000000")
+        self.assertFalse(session.is_expired())
+
+    def test_expired_token(self) -> None:
+        past = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+        session = BarghemanSessionData(token="tok", expires_at=past)
+        self.assertTrue(session.is_expired())
+
+    def test_bargheman_client_disables_proxy(self) -> None:
+        session = BarghemanSessionData(token="tok")
+        client = BarghemanClient(session)
+        self.assertFalse(client.http.trust_env)
+        self.assertEqual(client.http.proxies, {})
+
+    def test_telegram_notifier_uses_configured_proxy(self) -> None:
+        notifier = TelegramNotifier("123:ABC", "@test", proxy_url="http://127.0.0.1:10808")
+        self.assertFalse(notifier.http.trust_env)
+        self.assertEqual(
+            notifier.http.proxies,
+            {"http": "http://127.0.0.1:10808", "https": "http://127.0.0.1:10808"},
+        )
+
+    def test_telegram_notifier_retries_network_error(self) -> None:
+        import requests
+
+        notifier = TelegramNotifier("123:ABC", "@test", proxy_url="http://127.0.0.1:10808")
+        ok_resp = MagicMock(status_code=200)
+        ok_resp.json.return_value = {"ok": True}
+        with patch.object(
+            notifier.http,
+            "post",
+            side_effect=[requests.ConnectionError("proxy starting"), ok_resp],
+        ) as mock_post:
+            with patch("telegram_notifier.time.sleep"):
+                notifier.send_message("hello", retries=2, retry_delay=0.1)
+        self.assertEqual(mock_post.call_count, 2)
+
+    def test_client_raises_auth_expired_on_401(self) -> None:
+        session = BarghemanSessionData(token="tok")
+        client = BarghemanClient(session)
+        mock_resp = MagicMock(status_code=401, text="Unauthorized")
+        with patch.object(client.http, "request", return_value=mock_resp):
+            with self.assertRaises(AuthExpiredError):
+                client.get_user_bills()
+
+    def test_client_retries_transient_400_and_succeeds(self) -> None:
+        session = BarghemanSessionData(token="tok")
+        client = BarghemanClient(session)
+        err_resp = MagicMock(
+            status_code=400,
+            text='{"error":[{"ErrorMsg":"خطا در دریافت اطلاعات"}]}',
+        )
+        err_resp.json.return_value = {"error": [{"ErrorMsg": "خطا در دریافت اطلاعات"}]}
+        ok_resp = MagicMock(status_code=200)
+        ok_resp.json.return_value = {"data": []}
+        with patch.object(client.http, "request", side_effect=[err_resp, ok_resp]) as req:
+            with patch("bargheman_client.time.sleep"):
+                rows = client.get_planned_blackouts("123", "1405/09/21", "1405/09/26")
+        self.assertEqual(rows, [])
+        self.assertEqual(req.call_count, 2)
+
+
+class FormatterAndRunTests(unittest.TestCase):
+    def test_format_with_and_without_outages(self) -> None:
+        reports = [
+            BillOutageReport(
+                bill_id="1234567890123",
+                title="خانه",
+                planned=[
+                    {
+                        "outage_date": "1405/09/22",
+                        "outage_time": "10:00",
+                        "outage_stop_time": "12:00",
+                        "reason_outage": "مدیریت بار",
+                        "address": "خیابان ولیعصر <کوچه اول>",
+                        "outage_number": "998877",
+                    }
+                ],
+                current=[],
+            ),
+            BillOutageReport(
+                bill_id="9876543210987",
+                title="دفتر",
+                planned=[],
+                current=[],
+            ),
+        ]
+        msg = format_blackout_report(
+            reports,
+            today=date(2026, 12, 12),
+            from_date="1405/09/21",
+            to_date="1405/09/26",
+        )
+        self.assertIn("خانه", msg)
+        self.assertIn("مدیریت بار", msg)
+        self.assertIn("&lt;کوچه اول&gt;", msg)
+        self.assertIn("خاموشی برنامه‌ریزی‌شده‌ای ثبت نشده است", msg)
+
+    def test_split_long_message(self) -> None:
+        lines = [f"خط شماره {i}" for i in range(50)]
+        chunks = split_telegram_message("\n".join(lines), max_len=120)
+        self.assertGreater(len(chunks), 1)
+        for chunk in chunks:
+            self.assertLessEqual(len(chunk), 120)
+
+    def test_cmd_run_sends_auth_alert_when_session_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            cfg_path = tmp_dir / "config.json"
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "telegram_bot_token": "123:ABC",
+                        "telegram_channel_id": "@mychannel",
+                        "telegram_proxy": "http://127.0.0.1:10808",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            args = MagicMock(
+                config=str(cfg_path),
+                session=str(tmp_dir / "missing_session.json"),
+                dry_run=False,
+            )
+            with patch("main.TelegramNotifier.send_message") as mock_send:
+                rc = cmd_run(args, MagicMock())
+                self.assertEqual(rc, 2)
+                mock_send.assert_called_once()
+                self.assertIn("منقضی", mock_send.call_args[0][0])
+
+    def test_cmd_run_continues_when_one_bill_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            cfg_path = tmp_dir / "config.json"
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "telegram_bot_token": "123:ABC",
+                        "telegram_channel_id": "@mychannel",
+                        "telegram_proxy": "http://127.0.0.1:10808",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            sess_path = tmp_dir / "session.json"
+            sess_path.write_text(json.dumps({"token": "tok"}), encoding="utf-8")
+            args = MagicMock(config=str(cfg_path), session=str(sess_path), dry_run=False)
+
+            with patch("main.BarghemanClient.get_user_bills") as mock_bills, \
+                 patch("main.BarghemanClient.get_planned_blackouts") as mock_planned, \
+                 patch("main.BarghemanClient.get_current_blackouts") as mock_current, \
+                 patch("main.TelegramNotifier.send_message") as mock_send:
+                from bargheman_client import BarghemanApiError
+
+                mock_bills.return_value = [
+                    {"bill_id": "111", "title": "خانه"},
+                    {"bill_id": "222", "title": "دفتر"},
+                ]
+                mock_planned.side_effect = [
+                    [{"outage_date": "1405/09/22", "outage_time": "10:00", "address": "تهران"}],
+                    BarghemanApiError("خطا در دریافت اطلاعات از شرکت توزیع برق"),
+                ]
+                mock_current.side_effect = [
+                    BarghemanApiError("خطا"),
+                    [],
+                ]
+                rc = cmd_run(args, MagicMock())
+                self.assertEqual(rc, 0)
+                mock_send.assert_called_once()
+                sent_text = mock_send.call_args[0][0]
+                self.assertIn("خانه", sent_text)
+                self.assertIn("تهران", sent_text)
+                self.assertIn("خطا در دریافت اطلاعات از شرکت توزیع برق", sent_text)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,14 @@
+# Secrets & local runtime state (never commit)
+config.json
+session.json
+logs/
+.env
+
+# Python artifacts
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+*.egg-info/
+.venv/
+venv/

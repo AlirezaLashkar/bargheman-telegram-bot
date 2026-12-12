@@ -1,0 +1,11 @@
+{
+  "telegram_bot_token": "YOUR_BOT_TOKEN_HERE",
+  "telegram_channel_id": "@your_channel_or_-100xxxxxxxxxx",
+  "telegram_proxy": "http://127.0.0.1:10808",
+  "bill_ids": [],
+  "days_ahead": 5,
+  "include_current_blackouts": true,
+  "send_when_empty": true,
+  "run_times": ["08:00", "19:00"],
+  "bargheman_browser_channel": "msedge"
+}
