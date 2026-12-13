@@ -14,6 +14,8 @@ from bargheman_client import (
     BarghemanClient,
     BarghemanSessionData,
     _extract_user_from_storage,
+    collect_fallback_notifications,
+    parse_blackout_notification,
 )
 from jalali import TEHRAN_TZ, format_jalali, gregorian_to_jalali, to_english_digits, to_persian_digits
 from main import cmd_run, get_due_slot
@@ -212,6 +214,7 @@ class FormatterAndRunTests(unittest.TestCase):
             with patch("main.BarghemanClient.get_user_bills") as mock_bills, \
                  patch("main.BarghemanClient.get_planned_blackouts") as mock_planned, \
                  patch("main.BarghemanClient.get_current_blackouts") as mock_current, \
+                 patch("main.BarghemanClient.get_notifications", return_value=[]), \
                  patch("main.TelegramNotifier.send_message") as mock_send:
                 from bargheman_client import BarghemanApiError
 
@@ -317,16 +320,31 @@ class FormatterAndRunTests(unittest.TestCase):
             with patch("main.BarghemanClient.get_user_bills") as mock_bills, \
                  patch("main.BarghemanClient.get_planned_blackouts") as mock_planned, \
                  patch("main.BarghemanClient.get_current_blackouts") as mock_current, \
+                 patch("main.BarghemanClient.get_notifications") as mock_notif, \
                  patch("main.TelegramNotifier.send_message") as mock_send:
                 mock_bills.return_value = [{"bill_id": "111", "title": "خانه"}]
                 mock_planned.side_effect = BarghemanApiError("خطا در دریافت اطلاعات از شرکت توزیع برق")
                 mock_current.side_effect = BarghemanApiError("خطا")
+                mock_notif.return_value = [
+                    {
+                        "template_name": "planned_blackout_report",
+                        "body": (
+                            "شناسه قبض: 111\n"
+                            "تاریخ احتمالی قطع برق: 1405/09/23\n"
+                            "ساعت شروع قطع برق: 15\n"
+                            "ساعت پایان قطع برق: 17\n"
+                            "علت قطع برق: مدیریت انرژی"
+                        ),
+                    }
+                ]
 
-                # 1st attempt: sends disruption notice once and leaves slot pending
+                # 1st attempt: sends disruption notice once with My Messages fallback and leaves slot pending
                 rc1 = cmd_run(args, MagicMock())
                 self.assertEqual(rc1, 1)
                 self.assertEqual(mock_send.call_count, 1)
                 self.assertIn("اختلال", mock_send.call_args[0][0])
+                self.assertIn("پیام‌های من", mock_send.call_args[0][0])
+                self.assertIn("۱۵:۰۰ تا ۱۷:۰۰", mock_send.call_args[0][0])
 
                 # 2nd attempt while still down: retries API, does NOT spam disruption notice
                 rc2 = cmd_run(args, MagicMock())
@@ -347,6 +365,48 @@ class FormatterAndRunTests(unittest.TestCase):
                 rc4 = cmd_run(args, MagicMock())
                 self.assertEqual(rc4, 0)
                 self.assertEqual(mock_send.call_count, 2)
+
+    def test_parse_and_collect_fallback_notifications(self) -> None:
+        raw_items = [
+            {
+                "template_name": "winter_energy_conservation",
+                "body": "شناسه قبض: 111\nپیام عمومی مدیریت مصرف",
+                "created_at": "2026-12-13T10:00:00Z",
+            },
+            {
+                "template_name": "planned_blackout_report",
+                "body": (
+                    "شرکت توزیع نیروی برق: توزیع برق نمونه\n"
+                    "منطقه/امور برق: منطقه ۱\n"
+                    "شناسه قبض: 111\n"
+                    "تاریخ احتمالی قطع برق: 1405/09/23\n"
+                    "ساعت شروع قطع برق: 15:00\n"
+                    "ساعت پایان قطع برق: 17:00\n"
+                    "علت قطع برق: مدیریت انرژی"
+                ),
+                "created_at": "2026-12-13T11:45:00Z",
+            },
+            {
+                "template_name": "planned_blackout_report",
+                "body": (
+                    "شرکت توزیع نیروی برق: تهران بزرگ\n"
+                    "منطقه/امور برق: فارابی\n"
+                    "شناسه قبض: 222\n"
+                    "تاریخ احتمالی قطع برق: 1405/09/21\n"
+                    "ساعت شروع قطع برق: 13\n"
+                    "ساعت پایان قطع برق: 15\n"
+                    "علت قطع برق: مدیریت انرژی"
+                ),
+                "created_at": "2026-12-11T09:00:00Z",
+            },
+        ]
+        self.assertIsNone(parse_blackout_notification(raw_items[0]))
+        grouped = collect_fallback_notifications(raw_items, ["111", "222"], from_date="1405/09/22")
+        self.assertEqual(len(grouped["111"]["upcoming"]), 1)
+        self.assertEqual(grouped["111"]["upcoming"][0]["outage_date"], "1405/09/23")
+        self.assertEqual(grouped["222"]["upcoming"], [])
+        self.assertIsNotNone(grouped["222"]["latest_past"])
+        self.assertEqual(grouped["222"]["latest_past"]["outage_time"], "13:00")
 
 
 if __name__ == "__main__":

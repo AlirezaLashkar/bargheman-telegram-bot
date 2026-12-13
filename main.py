@@ -15,6 +15,7 @@ from bargheman_client import (
     BarghemanApiError,
     BarghemanClient,
     BarghemanSessionData,
+    collect_fallback_notifications,
     login_via_browser,
 )
 from jalali import TEHRAN_TZ, format_jalali, tehran_today, to_english_digits
@@ -273,9 +274,26 @@ def cmd_run(args: argparse.Namespace, logger: logging.Logger) -> int:
             total_outages,
         )
 
-        all_planned_failed = bool(reports) and all(r.planned_error is not None for r in reports)
+        failed_reports = [r for r in reports if r.planned_error is not None]
+        if failed_reports:
+            try:
+                notifications = client.get_notifications(page=1, page_size=50, include_read=True)
+                fallback_map = collect_fallback_notifications(
+                    notifications=notifications,
+                    bill_ids=[r.bill_id for r in failed_reports],
+                    from_date=from_date,
+                )
+                for r in failed_reports:
+                    fb = fallback_map.get(r.bill_id)
+                    if fb:
+                        r.fallback_upcoming = fb["upcoming"]
+                        r.fallback_latest = fb["latest_past"]
+            except BarghemanApiError as exc:
+                logger.warning("Fallback /api/notifications check failed: %s", exc)
+
+        all_planned_failed = bool(reports) and len(failed_reports) == len(reports)
         if all_planned_failed:
-            disruption_msg = format_bargheman_disruption_message()
+            disruption_msg = format_bargheman_disruption_message(reports=reports, today=today)
             if args.dry_run:
                 print(disruption_msg)
                 logger.info("Dry run: all bills failed; disruption notice printed.")

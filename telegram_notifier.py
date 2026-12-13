@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 import html
 import time
@@ -29,6 +29,8 @@ class BillOutageReport:
     current: list[dict[str, Any]]
     planned_error: str | None = None
     current_error: str | None = None
+    fallback_upcoming: list[dict[str, Any]] = field(default_factory=list)
+    fallback_latest: dict[str, Any] | None = None
 
 
 def _escape(value: Any, default: str = "نامشخص") -> str:
@@ -62,6 +64,30 @@ def _format_outage_item(idx: int, item: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _format_fallback_lines(report: BillOutageReport) -> list[str]:
+    lines: list[str] = []
+    if report.fallback_upcoming:
+        lines.append(
+            f"📩 <b>آخرین پیام‌های ثبت‌شده در «پیام‌های من» ({to_persian_digits(str(len(report.fallback_upcoming)))} مورد):</b>"
+        )
+        for idx, item in enumerate(report.fallback_upcoming, start=1):
+            lines.append(_format_outage_item(idx, item))
+    elif report.fallback_latest:
+        latest = report.fallback_latest
+        outage_date = to_persian_digits(_escape(latest.get("outage_date")))
+        start = latest.get("outage_time") or ""
+        stop = latest.get("outage_stop_time") or ""
+        time_str = f"{start} تا {stop}" if start and stop else (start or "نامشخص")
+        reason = _escape(latest.get("reason_outage"))
+        lines.append(
+            f"📩 <b>آخرین وضعیت در «پیام‌های من»:</b> پیام جدیدی برای روزهای آینده نیست "
+            f"(آخرین مورد قبلی: {outage_date} ساعت {to_persian_digits(_escape(time_str))} - {reason})."
+        )
+    else:
+        lines.append("📩 <i>در بخش «پیام‌های من» نیز پیامی برای این شناسه یافت نشد.</i>")
+    return lines
+
+
 def format_blackout_report(
     reports: list[BillOutageReport],
     today: date,
@@ -85,6 +111,8 @@ def format_blackout_report(
 
         if report.planned_error:
             sections.append(f"⚠️ <b>خطا در دریافت خاموشی برنامه‌ریزی‌شده:</b> {_escape(report.planned_error)}")
+            if report.fallback_upcoming or report.fallback_latest:
+                sections.extend(_format_fallback_lines(report))
         elif report.planned:
             sections.append(
                 f"🗓 <b>خاموشی‌های برنامه‌ریزی‌شده ({to_persian_digits(str(len(report.planned)))} مورد):</b>"
@@ -115,13 +143,34 @@ def format_auth_expired_message() -> str:
     )
 
 
-def format_bargheman_disruption_message() -> str:
-    """Return a Persian notice when Bargheman servers fail for all bills."""
-    return (
-        "⚠️ <b>اختلال موقت در سرور برق من</b>\n\n"
-        "در حال حاضر سرورهای سامانه «برق من» دچار اختلال هستند و امکان دریافت برنامه خاموشی وجود ندارد.\n"
-        "به‌محض برقراری ارتباط و بررسی، آخرین خبر قطعی برق در کانال قرار خواهد گرفت."
+def format_bargheman_disruption_message(
+    reports: list[BillOutageReport] | None = None,
+    today: date | None = None,
+) -> str:
+    """Return a Persian notice when Bargheman servers fail, including My Messages fallback."""
+    lines = ["⚠️ <b>اختلال موقت در سرور برق من</b>"]
+    if today is not None:
+        lines.append(f"📅 <b>{persian_weekday(today)} {to_persian_digits(format_jalali(today))}</b>")
+    lines.extend(
+        [
+            "",
+            "در حال حاضر سرورهای سامانه «برق من» دچار اختلال هستند و امکان دریافت جدول خاموشی وجود ندارد.",
+            "به‌محض برقراری ارتباط و بررسی، آخرین خبر قطعی برق در کانال قرار خواهد گرفت.",
+        ]
     )
+
+    if reports:
+        has_any_fallback = any(r.fallback_upcoming or r.fallback_latest for r in reports)
+        if has_any_fallback:
+            lines.append("")
+            lines.append("🗂 <b>آخرین وضعیت بر اساس بخش «پیام‌های من»:</b>")
+            for report in reports:
+                lines.append(
+                    f"\n🔹 <b>{_escape(report.title, report.bill_id)}</b> (شناسه: <code>{_escape(report.bill_id)}</code>)"
+                )
+                lines.extend(_format_fallback_lines(report))
+
+    return "\n".join(lines)
 
 
 def split_telegram_message(text: str, max_len: int = TELEGRAM_MAX_LEN) -> list[str]:

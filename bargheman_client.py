@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
+import re
 import time
 from typing import Any
 
@@ -350,3 +351,149 @@ class BarghemanClient:
         )
         rows = payload.get("data")
         return rows if isinstance(rows, list) else []
+
+    def get_notifications(
+        self,
+        page: int = 1,
+        page_size: int = 50,
+        include_read: bool = True,
+        search: str = "",
+    ) -> list[dict[str, Any]]:
+        """Fetch messages from Bargheman's 'My Messages' (/api/notifications)."""
+        payload = self._request(
+            "POST",
+            "/api/notifications",
+            json_body={
+                "all": False,
+                "current_page": page,
+                "filter": {"includeRead": include_read},
+                "order": {"column": "created_at", "dir": "desc"},
+                "order_by": "",
+                "page_size": page_size,
+                "search": search,
+            },
+        )
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            return []
+        params = data.get("parameters")
+        if not isinstance(params, dict):
+            return []
+        cols = params.get("cols")
+        rows = params.get("tableData")
+        if not isinstance(cols, list) or not isinstance(rows, list):
+            return []
+
+        col_idx = {
+            col.get("attribute"): idx
+            for idx, col in enumerate(cols)
+            if isinstance(col, dict) and col.get("attribute")
+        }
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            if not isinstance(row, list):
+                continue
+
+            def _val(attr: str, default: Any = "") -> Any:
+                idx = col_idx.get(attr)
+                if idx is None or idx >= len(row):
+                    return default
+                return row[idx]
+
+            items.append(
+                {
+                    "ref_code": str(_val("ref_code") or ""),
+                    "template_name": str(_val("template_name") or ""),
+                    "title": str(_val("title") or ""),
+                    "body": str(_val("body") or ""),
+                    "created_at": str(_val("created_at") or ""),
+                    "is_read": bool(_val("is_read", False)),
+                }
+            )
+        return items
+
+
+def _normalize_hour(raw: str | None) -> str:
+    if not raw:
+        return ""
+    text = to_english_digits(raw).strip()
+    if re.fullmatch(r"\d{1,2}", text):
+        return f"{int(text):02d}:00"
+    return text
+
+
+def _normalize_jalali_date(raw: str | None) -> str:
+    if not raw:
+        return ""
+    text = to_english_digits(raw).strip()
+    parts = text.split("/")
+    if len(parts) == 3 and all(p.isdigit() for p in parts):
+        return f"{int(parts[0]):04d}/{int(parts[1]):02d}/{int(parts[2]):02d}"
+    return text
+
+
+def parse_blackout_notification(item: dict[str, Any]) -> dict[str, str] | None:
+    """Parse a Bargheman planned_blackout_report notification body into outage fields."""
+    body = str(item.get("body") or "")
+    template_name = str(item.get("template_name") or "")
+    if template_name != "planned_blackout_report" and "تاریخ احتمالی قطع برق:" not in body:
+        return None
+
+    def _field(label: str) -> str:
+        m = re.search(rf"{re.escape(label)}\s*([^\r\n]+)", body)
+        return m.group(1).strip() if m else ""
+
+    bill_id = to_english_digits(_field("شناسه قبض:"))
+    outage_date = _normalize_jalali_date(_field("تاریخ احتمالی قطع برق:"))
+    if not bill_id or not outage_date:
+        return None
+
+    company = _field("شرکت توزیع نیروی برق:")
+    region = _field("منطقه/امور برق:")
+    address = " — ".join(part for part in (company, region) if part)
+
+    start_time = _normalize_hour(_field("ساعت شروع قطع برق:"))
+    stop_time = _normalize_hour(_field("ساعت پایان قطع برق:"))
+    reason = _field("علت قطع برق:")
+
+    return {
+        "bill_id": bill_id,
+        "outage_date": outage_date,
+        "outage_time": start_time,
+        "outage_start_time": start_time,
+        "outage_stop_time": stop_time,
+        "reason_outage": reason,
+        "address": address,
+        "created_at": str(item.get("created_at") or ""),
+    }
+
+
+def collect_fallback_notifications(
+    notifications: list[dict[str, Any]],
+    bill_ids: list[str],
+    from_date: str,
+) -> dict[str, dict[str, Any]]:
+    """Group parsed blackout notifications per bill into upcoming (>= from_date) and latest_past."""
+    normalized_from = _normalize_jalali_date(from_date)
+    grouped: dict[str, dict[str, Any]] = {
+        to_english_digits(bid): {"upcoming": [], "latest_past": None}
+        for bid in bill_ids
+    }
+
+    for raw in notifications:
+        parsed = parse_blackout_notification(raw)
+        if not parsed:
+            continue
+        bid = parsed["bill_id"]
+        if bid not in grouped:
+            continue
+        if parsed["outage_date"] >= normalized_from:
+            grouped[bid]["upcoming"].append(parsed)
+        elif grouped[bid]["latest_past"] is None:
+            grouped[bid]["latest_past"] = parsed
+
+    for entry in grouped.values():
+        entry["upcoming"].sort(
+            key=lambda x: (x.get("outage_date", ""), x.get("outage_time", ""))
+        )
+    return grouped
