@@ -242,7 +242,7 @@ def cmd_run(args: argparse.Namespace, logger: logging.Logger) -> int:
                     exc,
                 )
 
-            if include_current:
+            if include_current and not (planned_error and "Network error" in planned_error):
                 try:
                     current = client.get_current_blackouts(bill["bill_id"], from_date)
                 except BarghemanApiError as exc:

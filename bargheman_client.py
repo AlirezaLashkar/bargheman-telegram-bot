@@ -218,7 +218,7 @@ def _extract_api_error(resp: requests.Response, path: str) -> str:
 class BarghemanClient:
     """HTTP client for Bargheman API that explicitly bypasses OS/env proxies."""
 
-    def __init__(self, session_data: BarghemanSessionData, timeout: int = 20) -> None:
+    def __init__(self, session_data: BarghemanSessionData, timeout: int = 12) -> None:
         self.session_data = session_data
         self.timeout = timeout
         self.http = requests.Session()
@@ -244,8 +244,8 @@ class BarghemanClient:
         method: str,
         path: str,
         json_body: dict[str, Any] | None = None,
-        retries: int = 2,
-        retry_delay: float = 2.0,
+        retries: int = 1,
+        retry_delay: float = 1.5,
     ) -> dict[str, Any]:
         if self.session_data.is_expired():
             raise AuthExpiredError("Saved Bargheman token has expired.")
