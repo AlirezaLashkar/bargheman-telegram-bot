@@ -23,6 +23,7 @@ from telegram_notifier import (
     TelegramNotifier,
     TelegramSendError,
     format_auth_expired_message,
+    format_bargheman_disruption_message,
     format_blackout_report,
 )
 
@@ -55,12 +56,16 @@ def configure_logging(log_path: Path) -> logging.Logger:
 
 def load_state(state_path: Path) -> dict[str, Any]:
     if not state_path.exists():
-        return {"sent_slots": []}
+        return {"sent_slots": [], "outage_notice_slots": []}
     try:
         data = json.loads(state_path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {"sent_slots": []}
+        if not isinstance(data, dict):
+            return {"sent_slots": [], "outage_notice_slots": []}
+        data.setdefault("sent_slots", [])
+        data.setdefault("outage_notice_slots", [])
+        return data
     except (OSError, json.JSONDecodeError):
-        return {"sent_slots": []}
+        return {"sent_slots": [], "outage_notice_slots": []}
 
 
 def save_state(state_path: Path, state: dict[str, Any]) -> None:
@@ -105,13 +110,15 @@ def get_due_slot(
     return None if latest_due[1] in sent_slots else latest_due[1]
 
 
-def mark_slot_sent(state_path: Path, state: dict[str, Any], slot_key: str | None) -> None:
+def _record_slot(
+    state_path: Path, state: dict[str, Any], field: str, slot_key: str | None
+) -> None:
     if not slot_key:
         return
-    sent_slots = list(state.get("sent_slots") or [])
-    if slot_key not in sent_slots:
-        sent_slots.append(slot_key)
-    state["sent_slots"] = sent_slots[-30:]
+    slots = list(state.get(field) or [])
+    if slot_key not in slots:
+        slots.append(slot_key)
+    state[field] = slots[-30:]
     save_state(state_path, state)
 
 
@@ -266,10 +273,32 @@ def cmd_run(args: argparse.Namespace, logger: logging.Logger) -> int:
             total_outages,
         )
 
+        all_planned_failed = bool(reports) and all(r.planned_error is not None for r in reports)
+        if all_planned_failed:
+            disruption_msg = format_bargheman_disruption_message()
+            if args.dry_run:
+                print(disruption_msg)
+                logger.info("Dry run: all bills failed; disruption notice printed.")
+                return 1
+            noticed_slots = set(state.get("outage_notice_slots") or [])
+            if due_slot and due_slot in noticed_slots:
+                logger.info(
+                    "Bargheman still disrupted for slot %s; keeping slot pending for retry.",
+                    due_slot,
+                )
+            else:
+                notifier.send_message(disruption_msg)
+                _record_slot(state_path, state, "outage_notice_slots", due_slot)
+                logger.warning(
+                    "All bills failed; sent disruption notice to Telegram and left slot %s pending for retry.",
+                    due_slot or "manual",
+                )
+            return 1
+
         if total_outages == 0 and not has_errors and not config.get("send_when_empty", True):
             logger.info("No outages found and send_when_empty=false; skipping Telegram post.")
             if not args.dry_run:
-                mark_slot_sent(state_path, state, due_slot)
+                _record_slot(state_path, state, "sent_slots", due_slot)
             return 0
 
         message = format_blackout_report(
@@ -284,7 +313,7 @@ def cmd_run(args: argparse.Namespace, logger: logging.Logger) -> int:
             return 0
 
         notifier.send_message(message)
-        mark_slot_sent(state_path, state, due_slot)
+        _record_slot(state_path, state, "sent_slots", due_slot)
         logger.info("Daily blackout report sent to Telegram channel.")
         return 0
 
@@ -293,7 +322,7 @@ def cmd_run(args: argparse.Namespace, logger: logging.Logger) -> int:
         if not args.dry_run:
             try:
                 notifier.send_message(format_auth_expired_message())
-                mark_slot_sent(state_path, state, due_slot)
+                _record_slot(state_path, state, "sent_slots", due_slot)
                 logger.info("Sent auth-expired alert to Telegram.")
             except TelegramSendError as tg_exc:
                 logger.error("Also failed to send auth-expired alert: %s", tg_exc)

@@ -115,6 +115,15 @@ def format_auth_expired_message() -> str:
     )
 
 
+def format_bargheman_disruption_message() -> str:
+    """Return a Persian notice when Bargheman servers fail for all bills."""
+    return (
+        "⚠️ <b>اختلال موقت در سرور برق من</b>\n\n"
+        "در حال حاضر سرورهای سامانه «برق من» دچار اختلال هستند و امکان دریافت برنامه خاموشی وجود ندارد.\n"
+        "به‌محض برقراری ارتباط و بررسی، آخرین خبر قطعی برق در کانال قرار خواهد گرفت."
+    )
+
+
 def split_telegram_message(text: str, max_len: int = TELEGRAM_MAX_LEN) -> list[str]:
     """Split a long Telegram message cleanly along line breaks."""
     if len(text) <= max_len:

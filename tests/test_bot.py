@@ -287,6 +287,67 @@ class FormatterAndRunTests(unittest.TestCase):
                 self.assertEqual(rc, 0)
                 mock_sess.assert_not_called()
 
+    def test_cmd_run_disruption_notice_sent_once_and_retries_until_recovered(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            cfg_path = tmp_dir / "config.json"
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "telegram_bot_token": "123:ABC",
+                        "telegram_channel_id": "@mychannel",
+                        "run_times": ["00:00"],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            sess_path = tmp_dir / "session.json"
+            sess_path.write_text(json.dumps({"token": "tok"}), encoding="utf-8")
+            state_path = tmp_dir / "state.json"
+            args = MagicMock(
+                config=str(cfg_path),
+                session=str(sess_path),
+                state=str(state_path),
+                dry_run=False,
+                if_due=True,
+            )
+
+            from bargheman_client import BarghemanApiError
+
+            with patch("main.BarghemanClient.get_user_bills") as mock_bills, \
+                 patch("main.BarghemanClient.get_planned_blackouts") as mock_planned, \
+                 patch("main.BarghemanClient.get_current_blackouts") as mock_current, \
+                 patch("main.TelegramNotifier.send_message") as mock_send:
+                mock_bills.return_value = [{"bill_id": "111", "title": "خانه"}]
+                mock_planned.side_effect = BarghemanApiError("خطا در دریافت اطلاعات از شرکت توزیع برق")
+                mock_current.side_effect = BarghemanApiError("خطا")
+
+                # 1st attempt: sends disruption notice once and leaves slot pending
+                rc1 = cmd_run(args, MagicMock())
+                self.assertEqual(rc1, 1)
+                self.assertEqual(mock_send.call_count, 1)
+                self.assertIn("اختلال", mock_send.call_args[0][0])
+
+                # 2nd attempt while still down: retries API, does NOT spam disruption notice
+                rc2 = cmd_run(args, MagicMock())
+                self.assertEqual(rc2, 1)
+                self.assertEqual(mock_send.call_count, 1)
+
+                # 3rd attempt when Bargheman recovers: sends real report & marks slot sent
+                mock_planned.side_effect = None
+                mock_planned.return_value = []
+                mock_current.side_effect = None
+                mock_current.return_value = []
+                rc3 = cmd_run(args, MagicMock())
+                self.assertEqual(rc3, 0)
+                self.assertEqual(mock_send.call_count, 2)
+                self.assertIn("گزارش روزانه خاموشی برق من", mock_send.call_args[0][0])
+
+                # 4th attempt: slot is now marked sent, skips completely
+                rc4 = cmd_run(args, MagicMock())
+                self.assertEqual(rc4, 0)
+                self.assertEqual(mock_send.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

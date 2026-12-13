@@ -15,7 +15,7 @@ Built specifically for environments where **Bargheman requires a direct Iranian 
   - `TelegramNotifier` supports an explicit proxy (e.g. `http://127.0.0.1:10808`), `"system"` proxy, or direct connection (`""`).
 - **One-time OTP browser login:** Opens `bargheman.com/auth` once, waits for you to complete phone + captcha + OTP login, and saves the JWT token locally to `session.json`.
 - **Automatic expiry notification:** If your saved token expires or returns `401`/`403`, the bot sends an alert to your Telegram channel reminding you to re-run `login.bat`.
-- **Resilient multi-bill handling:** Automatically fetches all bills saved in your account (or uses custom titles in `config.json`), retries transient regional utility errors (`HTTP 400`), and isolates failures per bill so one utility's outage doesn't block the rest.
+- **Resilient multi-bill handling & disruption recovery:** Automatically fetches all bills saved in your account (or uses custom titles in `config.json`), retries transient regional utility errors (`HTTP 400`), and isolates failures per bill. If Bargheman servers fail for all bills, it posts a single disruption notice and keeps retrying silently until service recovers.
 - **Pure-Python Jalali dates:** Zero external Persian calendar dependencies (`jalali.py`).
 - **Hibernate-friendly Windows Task Scheduler setup:** `setup_task.ps1` runs silently via `pythonw.exe` with `--if-due` and `state.json` tracking across daily triggers, user logon, and a 10-minute catch-up check so missed runs while hibernating or offline are delivered once without duplicates.
 
