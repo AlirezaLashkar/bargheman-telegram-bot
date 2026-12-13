@@ -1,6 +1,7 @@
 # Secrets & local runtime state (never commit)
 config.json
 session.json
+state.json
 logs/
 .env
 

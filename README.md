@@ -17,7 +17,7 @@ Built specifically for environments where **Bargheman requires a direct Iranian 
 - **Automatic expiry notification:** If your saved token expires or returns `401`/`403`, the bot sends an alert to your Telegram channel reminding you to re-run `login.bat`.
 - **Resilient multi-bill handling:** Automatically fetches all bills saved in your account (or uses custom titles in `config.json`), retries transient regional utility errors (`HTTP 400`), and isolates failures per bill so one utility's outage doesn't block the rest.
 - **Pure-Python Jalali dates:** Zero external Persian calendar dependencies (`jalali.py`).
-- **Hibernate-friendly Windows Task Scheduler setup:** Includes `setup_task.ps1` with `StartWhenAvailable` and Telegram network retries after wake/resume.
+- **Hibernate-friendly Windows Task Scheduler setup:** `setup_task.ps1` runs silently via `pythonw.exe` with `--if-due` and `state.json` tracking across daily triggers, user logon, and a 10-minute catch-up check so missed runs while hibernating or offline are delivered once without duplicates.
 
 ---
 
@@ -113,7 +113,7 @@ Run PowerShell in the project folder:
 powershell -ExecutionPolicy Bypass -File .\setup_task.ps1
 ```
 
-This creates the `BarghemanOutageNotifier` scheduled task for the times listed in `run_times`. If your laptop is powered off or hibernating at the scheduled time, `StartWhenAvailable` ensures Windows runs it right after wake/boot.
+This creates the `BarghemanOutageNotifier` scheduled task for the times listed in `run_times`, plus logon and a silent 10-minute catch-up trigger using `--if-due` (`state.json` prevents duplicate posts). If your laptop was powered off or hibernating at a scheduled time, the missed slot is delivered automatically once your system wakes and network/proxy is ready.
 
 ---
 
@@ -127,7 +127,7 @@ python -m unittest discover -s tests -v
 
 ## 🔒 Security Notes
 
-- **Never commit** `config.json`, `session.json`, or `logs/` — they contain your Telegram bot token, phone number, JWT token, and electricity bill IDs. All three are listed in `.gitignore`.
+- **Never commit** `config.json`, `session.json`, `state.json`, or `logs/` — they contain your Telegram bot token, phone number, JWT token, local state, and electricity bill IDs. All of them are listed in `.gitignore`.
 - Before pushing to GitHub, verify `git status` only tracks source/template files (`config.example.json`, `*.py`, `*.bat`, `*.ps1`, `README*.md`).
 
 ---

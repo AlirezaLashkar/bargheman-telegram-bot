@@ -4,14 +4,18 @@ param(
     [string]$PythonExe = ""
 )
 
+$ErrorActionPreference = "Stop"
+
 $ProjectDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 
 if (-not $PythonExe) {
     $cmd = Get-Command python -ErrorAction SilentlyContinue
     if (-not $cmd) {
-        throw "Python executable not found in PATH. Pass -PythonExe 'C:\path\to\python.exe' explicitly."
+        throw "Python executable not found in PATH. Pass -PythonExe 'C:\path\to\pythonw.exe' explicitly."
     }
-    $PythonExe = $cmd.Source
+    $pyDir = Split-Path -Parent $cmd.Source
+    $pythonw = Join-Path $pyDir "pythonw.exe"
+    $PythonExe = if (Test-Path $pythonw) { $pythonw } else { $cmd.Source }
 }
 
 $MainPy = Join-Path $ProjectDir "main.py"
@@ -30,11 +34,13 @@ if (Test-Path $ConfigPath) {
     }
 }
 
-$Action = New-ScheduledTaskAction -Execute $PythonExe -Argument "`"$MainPy`" run" -WorkingDirectory $ProjectDir
+$Action = New-ScheduledTaskAction -Execute $PythonExe -Argument "`"$MainPy`" run --if-due" -WorkingDirectory $ProjectDir
 $Triggers = @()
 foreach ($t in $RunTimes) {
     $Triggers += New-ScheduledTaskTrigger -Daily -At $t
 }
+$Triggers += New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+$Triggers += New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 10)
 
 $Settings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
@@ -47,7 +53,7 @@ Register-ScheduledTask `
     -Action $Action `
     -Trigger $Triggers `
     -Settings $Settings `
-    -Description "Daily Bargheman power outage check and Telegram channel notification" `
+    -Description "Daily Bargheman power outage check with Hibernate/offline catch-up" `
     -Force | Out-Null
 
-Write-Host "Scheduled task '$TaskName' registered using '$PythonExe' for daily execution at: $($RunTimes -join ', ')."
+Write-Host "Scheduled task '$TaskName' registered using '$PythonExe' (daily: $($RunTimes -join ', ') + logon($env:USERNAME) + 10m catch-up)."

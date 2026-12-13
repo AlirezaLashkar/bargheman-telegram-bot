@@ -15,8 +15,8 @@ from bargheman_client import (
     BarghemanSessionData,
     _extract_user_from_storage,
 )
-from jalali import format_jalali, gregorian_to_jalali, to_english_digits, to_persian_digits
-from main import cmd_run
+from jalali import TEHRAN_TZ, format_jalali, gregorian_to_jalali, to_english_digits, to_persian_digits
+from main import cmd_run, get_due_slot
 from telegram_notifier import (
     BillOutageReport,
     TelegramNotifier,
@@ -175,7 +175,9 @@ class FormatterAndRunTests(unittest.TestCase):
             args = MagicMock(
                 config=str(cfg_path),
                 session=str(tmp_dir / "missing_session.json"),
+                state=str(tmp_dir / "state.json"),
                 dry_run=False,
+                if_due=False,
             )
             with patch("main.TelegramNotifier.send_message") as mock_send:
                 rc = cmd_run(args, MagicMock())
@@ -199,7 +201,13 @@ class FormatterAndRunTests(unittest.TestCase):
             )
             sess_path = tmp_dir / "session.json"
             sess_path.write_text(json.dumps({"token": "tok"}), encoding="utf-8")
-            args = MagicMock(config=str(cfg_path), session=str(sess_path), dry_run=False)
+            args = MagicMock(
+                config=str(cfg_path),
+                session=str(sess_path),
+                state=str(tmp_dir / "state.json"),
+                dry_run=False,
+                if_due=False,
+            )
 
             with patch("main.BarghemanClient.get_user_bills") as mock_bills, \
                  patch("main.BarghemanClient.get_planned_blackouts") as mock_planned, \
@@ -226,6 +234,58 @@ class FormatterAndRunTests(unittest.TestCase):
                 self.assertIn("خانه", sent_text)
                 self.assertIn("تهران", sent_text)
                 self.assertIn("خطا در دریافت اطلاعات از شرکت توزیع برق", sent_text)
+
+    def test_get_due_slot_catchup_and_dedup(self) -> None:
+        run_times = ["08:00", "19:00"]
+        before_morning = datetime(2026, 12, 13, 7, 45, tzinfo=TEHRAN_TZ)
+        self.assertIsNone(get_due_slot(run_times, {"sent_slots": []}, now=before_morning))
+
+        after_morning = datetime(2026, 12, 13, 8, 36, tzinfo=TEHRAN_TZ)
+        self.assertEqual(
+            get_due_slot(run_times, {"sent_slots": []}, now=after_morning),
+            "2026-12-13_08:00",
+        )
+        self.assertIsNone(
+            get_due_slot(run_times, {"sent_slots": ["2026-12-13_08:00"]}, now=after_morning)
+        )
+
+        after_evening = datetime(2026, 12, 13, 19, 10, tzinfo=TEHRAN_TZ)
+        self.assertEqual(
+            get_due_slot(run_times, {"sent_slots": ["2026-12-13_08:00"]}, now=after_evening),
+            "2026-12-13_19:00",
+        )
+
+    def test_cmd_run_if_due_skips_when_already_sent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            cfg_path = tmp_dir / "config.json"
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "telegram_bot_token": "123:ABC",
+                        "telegram_channel_id": "@mychannel",
+                        "run_times": ["08:00", "19:00"],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            state_path = tmp_dir / "state.json"
+            today_str = datetime.now(TEHRAN_TZ).date().isoformat()
+            state_path.write_text(
+                json.dumps({"sent_slots": [f"{today_str}_08:00", f"{today_str}_19:00"]}),
+                encoding="utf-8",
+            )
+            args = MagicMock(
+                config=str(cfg_path),
+                session=str(tmp_dir / "missing.json"),
+                state=str(state_path),
+                dry_run=False,
+                if_due=True,
+            )
+            with patch("main.BarghemanSessionData.from_file") as mock_sess:
+                rc = cmd_run(args, MagicMock())
+                self.assertEqual(rc, 0)
+                mock_sess.assert_not_called()
 
 
 if __name__ == "__main__":

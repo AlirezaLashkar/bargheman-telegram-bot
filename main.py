@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from datetime import timedelta
+from datetime import datetime, timedelta
 import json
 import logging
 from pathlib import Path
@@ -17,7 +17,7 @@ from bargheman_client import (
     BarghemanSessionData,
     login_via_browser,
 )
-from jalali import format_jalali, tehran_today, to_english_digits
+from jalali import TEHRAN_TZ, format_jalali, tehran_today, to_english_digits
 from telegram_notifier import (
     BillOutageReport,
     TelegramNotifier,
@@ -29,11 +29,12 @@ from telegram_notifier import (
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_CONFIG_PATH = BASE_DIR / "config.json"
 DEFAULT_SESSION_PATH = BASE_DIR / "session.json"
+DEFAULT_STATE_PATH = BASE_DIR / "state.json"
 DEFAULT_LOG_PATH = BASE_DIR / "logs" / "bot.log"
 
 
 def configure_logging(log_path: Path) -> logging.Logger:
-    """Configure console + rotating file-friendly logging in UTF-8."""
+    """Configure console + file logging in UTF-8 (safe under pythonw.exe)."""
     log_path.parent.mkdir(parents=True, exist_ok=True)
     logger = logging.getLogger("bargheman_bot")
     logger.setLevel(logging.INFO)
@@ -45,10 +46,73 @@ def configure_logging(log_path: Path) -> logging.Logger:
     file_handler.setFormatter(formatter)
     logger.addHandler(file_handler)
 
-    stream_handler = logging.StreamHandler(sys.stdout)
-    stream_handler.setFormatter(formatter)
-    logger.addHandler(stream_handler)
+    if sys.stdout is not None:
+        stream_handler = logging.StreamHandler(sys.stdout)
+        stream_handler.setFormatter(formatter)
+        logger.addHandler(stream_handler)
     return logger
+
+
+def load_state(state_path: Path) -> dict[str, Any]:
+    if not state_path.exists():
+        return {"sent_slots": []}
+    try:
+        data = json.loads(state_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {"sent_slots": []}
+    except (OSError, json.JSONDecodeError):
+        return {"sent_slots": []}
+
+
+def save_state(state_path: Path, state: dict[str, Any]) -> None:
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(
+        json.dumps(state, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+
+def get_due_slot(
+    run_times: list[str],
+    state: dict[str, Any],
+    now: datetime | None = None,
+) -> str | None:
+    """Return the latest scheduled HH:MM slot today that is due and not yet sent."""
+    current = now or datetime.now(TEHRAN_TZ)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=TEHRAN_TZ)
+    else:
+        current = current.astimezone(TEHRAN_TZ)
+
+    sent_slots = set(state.get("sent_slots") or [])
+    today = current.date()
+    latest_due: tuple[datetime, str] | None = None
+
+    for raw_time in run_times:
+        text = str(raw_time).strip()
+        try:
+            hour_s, min_s = text.split(":", 1)
+            hour, minute = int(hour_s), int(min_s)
+            slot_dt = datetime(today.year, today.month, today.day, hour, minute, tzinfo=TEHRAN_TZ)
+        except ValueError:
+            continue
+        if slot_dt <= current:
+            slot_key = f"{today.isoformat()}_{hour:02d}:{minute:02d}"
+            if latest_due is None or slot_dt > latest_due[0]:
+                latest_due = (slot_dt, slot_key)
+
+    if latest_due is None:
+        return None
+    return None if latest_due[1] in sent_slots else latest_due[1]
+
+
+def mark_slot_sent(state_path: Path, state: dict[str, Any], slot_key: str | None) -> None:
+    if not slot_key:
+        return
+    sent_slots = list(state.get("sent_slots") or [])
+    if slot_key not in sent_slots:
+        sent_slots.append(slot_key)
+    state["sent_slots"] = sent_slots[-30:]
+    save_state(state_path, state)
 
 
 def load_config(config_path: Path) -> dict[str, Any]:
@@ -116,6 +180,14 @@ def cmd_test_telegram(args: argparse.Namespace, logger: logging.Logger) -> int:
 
 def cmd_run(args: argparse.Namespace, logger: logging.Logger) -> int:
     config = load_config(Path(args.config))
+    state_path = Path(getattr(args, "state", DEFAULT_STATE_PATH))
+    state = load_state(state_path)
+    run_times = config.get("run_times") or ([config["run_time"]] if config.get("run_time") else [])
+    due_slot = get_due_slot(run_times, state) if run_times else None
+
+    if getattr(args, "if_due", False) and due_slot is None:
+        return 0
+
     notifier = TelegramNotifier(
         bot_token=config.get("telegram_bot_token", ""),
         channel_id=config.get("telegram_channel_id", ""),
@@ -196,6 +268,8 @@ def cmd_run(args: argparse.Namespace, logger: logging.Logger) -> int:
 
         if total_outages == 0 and not has_errors and not config.get("send_when_empty", True):
             logger.info("No outages found and send_when_empty=false; skipping Telegram post.")
+            if not args.dry_run:
+                mark_slot_sent(state_path, state, due_slot)
             return 0
 
         message = format_blackout_report(
@@ -210,6 +284,7 @@ def cmd_run(args: argparse.Namespace, logger: logging.Logger) -> int:
             return 0
 
         notifier.send_message(message)
+        mark_slot_sent(state_path, state, due_slot)
         logger.info("Daily blackout report sent to Telegram channel.")
         return 0
 
@@ -218,6 +293,7 @@ def cmd_run(args: argparse.Namespace, logger: logging.Logger) -> int:
         if not args.dry_run:
             try:
                 notifier.send_message(format_auth_expired_message())
+                mark_slot_sent(state_path, state, due_slot)
                 logger.info("Sent auth-expired alert to Telegram.")
             except TelegramSendError as tg_exc:
                 logger.error("Also failed to send auth-expired alert: %s", tg_exc)
@@ -231,6 +307,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Bargheman daily outage Telegram bot")
     parser.add_argument("--config", default=str(DEFAULT_CONFIG_PATH), help="Path to config.json")
     parser.add_argument("--session", default=str(DEFAULT_SESSION_PATH), help="Path to session.json")
+    parser.add_argument("--state", default=str(DEFAULT_STATE_PATH), help="Path to state.json")
 
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -239,6 +316,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_run = sub.add_parser("run", help="Fetch outages and post to Telegram")
     p_run.add_argument("--dry-run", action="store_true", help="Print message instead of sending")
+    p_run.add_argument(
+        "--if-due",
+        action="store_true",
+        help="Run only if a scheduled slot today has not been sent yet",
+    )
 
     sub.add_parser("test-telegram", help="Send a test message to Telegram")
     return parser
