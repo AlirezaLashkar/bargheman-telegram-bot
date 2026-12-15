@@ -505,6 +505,36 @@ class FormatterAndRunTests(unittest.TestCase):
                 self.assertIn("۱۴۰۵/۰۹/۲۵", sent)
                 self.assertIn("آدرس کامل کش‌شده", sent)
 
+    def test_cmd_run_skips_when_lock_held(self) -> None:
+        from main import _acquire_run_lock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            cfg_path = tmp_dir / "config.json"
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "telegram_bot_token": "123:ABC",
+                        "telegram_channel_id": "@mychannel",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            state_path = tmp_dir / "state.json"
+            args = MagicMock(
+                config=str(cfg_path),
+                session=str(tmp_dir / "session.json"),
+                state=str(state_path),
+                dry_run=False,
+                if_due=False,
+            )
+            with _acquire_run_lock(state_path.with_suffix(".lock")) as first_lock:
+                self.assertTrue(first_lock)
+                with patch("main.BarghemanSessionData.from_file") as mock_sess:
+                    rc = cmd_run(args, MagicMock())
+                    self.assertEqual(rc, 0)
+                    mock_sess.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

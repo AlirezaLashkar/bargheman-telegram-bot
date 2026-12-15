@@ -3,12 +3,23 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 import json
 import logging
 from pathlib import Path
 import sys
-from typing import Any
+from typing import Any, Iterator
+
+try:
+    import msvcrt
+except ImportError:  # pragma: no cover
+    msvcrt = None  # type: ignore[assignment]
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover
+    fcntl = None  # type: ignore[assignment]
 
 from bargheman_client import (
     AuthExpiredError,
@@ -83,6 +94,42 @@ def save_state(state_path: Path, state: dict[str, Any]) -> None:
         json.dumps(state, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
+
+
+@contextmanager
+def _acquire_run_lock(lock_path: Path) -> Iterator[bool]:
+    """Acquire an exclusive non-blocking process lock so two runs never overlap."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fh = lock_path.open("a+b")
+    locked = False
+    try:
+        fh.seek(0)
+        if msvcrt is not None:
+            try:
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                locked = True
+            except OSError:
+                locked = False
+        elif fcntl is not None:  # pragma: no cover
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+            except OSError:
+                locked = False
+        else:  # pragma: no cover
+            locked = True
+        yield locked
+    finally:
+        if locked:
+            try:
+                fh.seek(0)
+                if msvcrt is not None:
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                elif fcntl is not None:  # pragma: no cover
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+        fh.close()
 
 
 def get_due_slot(
@@ -197,6 +244,21 @@ def cmd_test_telegram(args: argparse.Namespace, logger: logging.Logger) -> int:
 def cmd_run(args: argparse.Namespace, logger: logging.Logger) -> int:
     config = load_config(Path(args.config))
     state_path = Path(getattr(args, "state", DEFAULT_STATE_PATH))
+    lock_path = state_path.with_suffix(".lock")
+
+    with _acquire_run_lock(lock_path) as acquired:
+        if not acquired:
+            logger.info("Another run is already in progress; skipping duplicate execution.")
+            return 0
+        return _execute_run(args, logger, config, state_path)
+
+
+def _execute_run(
+    args: argparse.Namespace,
+    logger: logging.Logger,
+    config: dict[str, Any],
+    state_path: Path,
+) -> int:
     state = load_state(state_path)
     run_times = config.get("run_times") or ([config["run_time"]] if config.get("run_time") else [])
     due_slot = get_due_slot(run_times, state) if run_times else None
