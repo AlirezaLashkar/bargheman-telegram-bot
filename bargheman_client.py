@@ -218,7 +218,7 @@ def _extract_api_error(resp: requests.Response, path: str) -> str:
 class BarghemanClient:
     """HTTP client for Bargheman API that explicitly bypasses OS/env proxies."""
 
-    def __init__(self, session_data: BarghemanSessionData, timeout: int = 12) -> None:
+    def __init__(self, session_data: BarghemanSessionData, timeout: int = 18) -> None:
         self.session_data = session_data
         self.timeout = timeout
         self.http = requests.Session()
@@ -263,6 +263,8 @@ class BarghemanClient:
                     headers=headers,
                     timeout=self.timeout,
                 )
+            except requests.Timeout as exc:
+                raise BarghemanApiError(f"Network error calling {path}: {exc}") from exc
             except requests.RequestException as exc:
                 last_error = BarghemanApiError(f"Network error calling {path}: {exc}")
                 if attempt < retries:
@@ -497,3 +499,37 @@ def collect_fallback_notifications(
             key=lambda x: (x.get("outage_date", ""), x.get("outage_time", ""))
         )
     return grouped
+
+
+def merge_upcoming_outages(
+    cached_items: list[dict[str, Any]],
+    notification_items: list[dict[str, Any]],
+    from_date: str,
+) -> list[dict[str, Any]]:
+    """Merge cached PlannedBlackoutsReport rows with My Messages items for >= from_date."""
+    normalized_from = _normalize_jalali_date(from_date)
+    merged: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+
+    for source in (cached_items, notification_items):
+        for item in source:
+            if not isinstance(item, dict):
+                continue
+            outage_date = _normalize_jalali_date(item.get("outage_date"))
+            if not outage_date or outage_date < normalized_from:
+                continue
+            start = _normalize_hour(item.get("outage_time") or item.get("outage_start_time"))
+            stop = _normalize_hour(item.get("outage_stop_time"))
+            key = (outage_date, start, stop)
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append(item)
+
+    merged.sort(
+        key=lambda x: (
+            _normalize_jalali_date(x.get("outage_date")),
+            _normalize_hour(x.get("outage_time") or x.get("outage_start_time")),
+        )
+    )
+    return merged

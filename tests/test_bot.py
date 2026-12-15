@@ -1,4 +1,4 @@
-"""Unit tests for Bargheman Telegram outage bot."""
+﻿"""Unit tests for Bargheman Telegram outage bot."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from bargheman_client import (
     BarghemanSessionData,
     _extract_user_from_storage,
     collect_fallback_notifications,
+    merge_upcoming_outages,
     parse_blackout_notification,
 )
 from jalali import TEHRAN_TZ, format_jalali, gregorian_to_jalali, to_english_digits, to_persian_digits
@@ -407,6 +408,102 @@ class FormatterAndRunTests(unittest.TestCase):
         self.assertEqual(grouped["222"]["upcoming"], [])
         self.assertIsNotNone(grouped["222"]["latest_past"])
         self.assertEqual(grouped["222"]["latest_past"]["outage_time"], "13:00")
+
+    def test_merge_upcoming_outages_and_cache_preserved_on_failure(self) -> None:
+        cached = [
+            {
+                "outage_date": "1405/09/22",
+                "outage_time": "09:00",
+                "outage_stop_time": "11:00",
+                "address": "قدیمی",
+            },
+            {
+                "outage_date": "1405/09/25",
+                "outage_time": "15:00",
+                "outage_stop_time": "17:00",
+                "reason_outage": "سرویس و نگهداری شبکه",
+                "address": "آدرس کامل کش‌شده",
+                "outage_number": "405992528972",
+            },
+        ]
+        notifs = [
+            {
+                "outage_date": "1405/09/25",
+                "outage_time": "15:00",
+                "outage_stop_time": "17:00",
+                "reason_outage": "سرویس و نگهداری شبکه",
+                "address": "توزیع برق — منطقه ۱",
+            },
+            {
+                "outage_date": "1405/09/26",
+                "outage_time": "10:00",
+                "outage_stop_time": "12:00",
+                "reason_outage": "مدیریت انرژی",
+                "address": "توزیع برق — منطقه ۱",
+            },
+        ]
+        merged = merge_upcoming_outages(cached, notifs, from_date="1405/09/24")
+        self.assertEqual(len(merged), 2)
+        self.assertEqual(merged[0]["address"], "آدرس کامل کش‌شده")
+        self.assertEqual(merged[1]["outage_date"], "1405/09/26")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            cfg_path = tmp_dir / "config.json"
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "telegram_bot_token": "123:ABC",
+                        "telegram_channel_id": "@mychannel",
+                        "run_times": ["00:00"],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            sess_path = tmp_dir / "session.json"
+            sess_path.write_text(json.dumps({"token": "tok"}), encoding="utf-8")
+            state_path = tmp_dir / "state.json"
+            args = MagicMock(
+                config=str(cfg_path),
+                session=str(sess_path),
+                state=str(state_path),
+                dry_run=False,
+                if_due=False,
+            )
+
+            from bargheman_client import BarghemanApiError
+
+            with patch("main.BarghemanClient.get_user_bills") as mock_bills, \
+                 patch("main.BarghemanClient.get_planned_blackouts") as mock_planned, \
+                 patch("main.BarghemanClient.get_current_blackouts") as mock_current, \
+                 patch("main.BarghemanClient.get_notifications", return_value=[]), \
+                 patch("main.TelegramNotifier.send_message") as mock_send:
+                mock_bills.return_value = [{"bill_id": "630", "title": "دفتر"}]
+                mock_planned.return_value = [
+                    {
+                        "outage_date": "1405/09/25",
+                        "outage_time": "15:00",
+                        "outage_stop_time": "17:00",
+                        "reason_outage": "سرویس و نگهداری شبکه",
+                        "address": "آدرس کامل کش‌شده",
+                        "outage_number": "405992528972",
+                    }
+                ]
+                mock_current.return_value = []
+                # Run 1 succeeds and caches 1405/09/25
+                with patch("main.tehran_today", return_value=date(2026, 12, 14)):
+                    self.assertEqual(cmd_run(args, MagicMock()), 0)
+
+                # Run 2 on next day fails; cached 1405/09/25 must still appear!
+                mock_planned.side_effect = BarghemanApiError(
+                    "Network error calling /api/ebills/PlannedBlackoutsReport: Read timed out."
+                )
+                with patch("main.tehran_today", return_value=date(2026, 12, 15)):
+                    self.assertEqual(cmd_run(args, MagicMock()), 1)
+
+                sent = mock_send.call_args[0][0]
+                self.assertIn("۱۴۰۵/۰۹/۲۵", sent)
+                self.assertIn("آدرس کامل کش‌شده", sent)
 
 
 if __name__ == "__main__":

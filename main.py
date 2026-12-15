@@ -17,6 +17,7 @@ from bargheman_client import (
     BarghemanSessionData,
     collect_fallback_notifications,
     login_via_browser,
+    merge_upcoming_outages,
 )
 from jalali import TEHRAN_TZ, format_jalali, tehran_today, to_english_digits
 from telegram_notifier import (
@@ -56,17 +57,24 @@ def configure_logging(log_path: Path) -> logging.Logger:
 
 
 def load_state(state_path: Path) -> dict[str, Any]:
+    default: dict[str, Any] = {
+        "sent_slots": [],
+        "outage_notice_slots": [],
+        "last_known_planned": {},
+    }
     if not state_path.exists():
-        return {"sent_slots": [], "outage_notice_slots": []}
+        return default
     try:
         data = json.loads(state_path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
-            return {"sent_slots": [], "outage_notice_slots": []}
+            return default
         data.setdefault("sent_slots", [])
         data.setdefault("outage_notice_slots", [])
+        if not isinstance(data.get("last_known_planned"), dict):
+            data["last_known_planned"] = {}
         return data
     except (OSError, json.JSONDecodeError):
-        return {"sent_slots": [], "outage_notice_slots": []}
+        return default
 
 
 def save_state(state_path: Path, state: dict[str, Any]) -> None:
@@ -224,6 +232,9 @@ def cmd_run(args: argparse.Namespace, logger: logging.Logger) -> int:
         reports: list[BillOutageReport] = []
         total_outages = 0
         has_errors = False
+        cache_updated = False
+        last_known = state.setdefault("last_known_planned", {})
+
         for bill in bills:
             planned: list[dict[str, Any]] = []
             current: list[dict[str, Any]] = []
@@ -232,6 +243,11 @@ def cmd_run(args: argparse.Namespace, logger: logging.Logger) -> int:
 
             try:
                 planned = client.get_planned_blackouts(bill["bill_id"], from_date, to_date)
+                last_known[bill["bill_id"]] = {
+                    "fetched_jalali": from_date,
+                    "items": planned,
+                }
+                cache_updated = True
             except BarghemanApiError as exc:
                 planned_error = str(exc)
                 has_errors = True
@@ -274,22 +290,42 @@ def cmd_run(args: argparse.Namespace, logger: logging.Logger) -> int:
             total_outages,
         )
 
+        if cache_updated and not args.dry_run:
+            save_state(state_path, state)
+
         failed_reports = [r for r in reports if r.planned_error is not None]
         if failed_reports:
+            notifications: list[dict[str, Any]] = []
             try:
                 notifications = client.get_notifications(page=1, page_size=50, include_read=True)
-                fallback_map = collect_fallback_notifications(
-                    notifications=notifications,
-                    bill_ids=[r.bill_id for r in failed_reports],
-                    from_date=from_date,
-                )
-                for r in failed_reports:
-                    fb = fallback_map.get(r.bill_id)
-                    if fb:
-                        r.fallback_upcoming = fb["upcoming"]
-                        r.fallback_latest = fb["latest_past"]
             except BarghemanApiError as exc:
                 logger.warning("Fallback /api/notifications check failed: %s", exc)
+
+            fallback_map = collect_fallback_notifications(
+                notifications=notifications,
+                bill_ids=[r.bill_id for r in failed_reports],
+                from_date=from_date,
+            )
+            for r in failed_reports:
+                cached_entry = last_known.get(r.bill_id) if isinstance(last_known, dict) else None
+                cached_items = (
+                    cached_entry.get("items", [])
+                    if isinstance(cached_entry, dict) and isinstance(cached_entry.get("items"), list)
+                    else []
+                )
+                cached_date = (
+                    cached_entry.get("fetched_jalali")
+                    if isinstance(cached_entry, dict)
+                    else None
+                )
+                fb = fallback_map.get(r.bill_id) or {"upcoming": [], "latest_past": None}
+                r.fallback_upcoming = merge_upcoming_outages(
+                    cached_items=cached_items,
+                    notification_items=fb["upcoming"],
+                    from_date=from_date,
+                )
+                r.fallback_latest = fb["latest_past"]
+                r.last_checked_jalali = cached_date
 
         all_planned_failed = bool(reports) and len(failed_reports) == len(reports)
         if all_planned_failed:
