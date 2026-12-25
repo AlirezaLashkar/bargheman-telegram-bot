@@ -20,7 +20,16 @@ from bargheman_client import (
     merge_upcoming_outages,
     parse_blackout_notification,
 )
-from jalali import TEHRAN_TZ, format_jalali, gregorian_to_jalali, to_english_digits, to_persian_digits
+from jalali import (
+    TEHRAN_TZ,
+    format_jalali,
+    format_jalali_with_weekday,
+    gregorian_to_jalali,
+    jalali_to_gregorian,
+    persian_weekday_from_jalali,
+    to_english_digits,
+    to_persian_digits,
+)
 from main import cmd_run, get_due_slot
 from telegram_notifier import (
     BillOutageReport,
@@ -42,6 +51,17 @@ class JalaliTests(unittest.TestCase):
     def test_digit_conversions(self) -> None:
         self.assertEqual(to_persian_digits("1405/09/21"), "۱۴۰۵/۰۹/۲۱")
         self.assertEqual(to_english_digits("۱۲۳۴۵٦٧٨٩٠"), "1234567890")
+
+    def test_jalali_to_gregorian_roundtrip_and_weekday(self) -> None:
+        start = date(2024, 1, 1)
+        for offset in range(2000):
+            g = start + timedelta(days=offset)
+            jy, jm, jd = gregorian_to_jalali(g.year, g.month, g.day)
+            self.assertEqual(jalali_to_gregorian(jy, jm, jd), (g.year, g.month, g.day))
+        # 2026-12-25 is Friday (جمعه 1405/10/04), 2026-12-26 is Saturday (شنبه 1405/10/05)
+        self.assertEqual(persian_weekday_from_jalali("1405/10/04"), "جمعه")
+        self.assertEqual(format_jalali_with_weekday("1405/10/05"), "شنبه ۱۴۰۵/۱۰/۰۵")
+        self.assertEqual(format_jalali_with_weekday("۱۴۰۵/۱۰/۰۶"), "یک‌شنبه ۱۴۰۵/۱۰/۰۶")
 
 
 class SessionAndProxyTests(unittest.TestCase):
@@ -153,6 +173,7 @@ class FormatterAndRunTests(unittest.TestCase):
         )
         self.assertIn("خانه", msg)
         self.assertIn("مدیریت بار", msg)
+        self.assertIn("یک‌شنبه ۱۴۰۵/۰۹/۲۲", msg)
         self.assertIn("&lt;کوچه اول&gt;", msg)
         self.assertIn("خاموشی برنامه‌ریزی‌شده‌ای ثبت نشده است", msg)
 

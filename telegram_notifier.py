@@ -10,7 +10,12 @@ from typing import Any
 
 import requests
 
-from jalali import format_jalali, persian_weekday, to_persian_digits
+from jalali import (
+    format_jalali,
+    format_jalali_with_weekday,
+    persian_weekday,
+    to_persian_digits,
+)
 
 TELEGRAM_MAX_LEN = 4000
 
@@ -40,7 +45,8 @@ def _escape(value: Any, default: str = "نامشخص") -> str:
 
 
 def _format_outage_item(idx: int, item: dict[str, Any]) -> str:
-    outage_date = _escape(item.get("outage_date"))
+    raw_date = item.get("outage_date")
+    outage_date = html.escape(format_jalali_with_weekday(str(raw_date))) if raw_date else "نامشخص"
     outage_time = item.get("outage_time") or item.get("outage_start_time")
     stop_time = item.get("outage_stop_time")
     if outage_time and stop_time:
@@ -55,7 +61,7 @@ def _format_outage_item(idx: int, item: dict[str, Any]) -> str:
     outage_no = item.get("outage_number")
 
     lines = [
-        f"  {to_persian_digits(str(idx))}. 📅 <b>تاریخ:</b> {to_persian_digits(outage_date)}",
+        f"  {to_persian_digits(str(idx))}. 📅 <b>تاریخ:</b> {outage_date}",
         f"     ⏰ <b>ساعت:</b> {to_persian_digits(time_range)}",
         f"     📝 <b>علت:</b> {reason}",
         f"     📍 <b>آدرس:</b> {address}",
@@ -85,7 +91,12 @@ def _format_fallback_lines(report: BillOutageReport) -> list[str]:
             lines.append(_format_outage_item(idx, item))
     elif report.fallback_latest:
         latest = report.fallback_latest
-        outage_date = to_persian_digits(_escape(latest.get("outage_date")))
+        raw_latest_date = latest.get("outage_date")
+        outage_date = (
+            html.escape(format_jalali_with_weekday(str(raw_latest_date)))
+            if raw_latest_date
+            else "نامشخص"
+        )
         start = latest.get("outage_time") or ""
         stop = latest.get("outage_stop_time") or ""
         time_str = f"{start} تا {stop}" if start and stop else (start or "نامشخص")
