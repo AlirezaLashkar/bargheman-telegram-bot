@@ -52,7 +52,14 @@ flowchart TD
 
 ## 🚀 مراحل راه‌اندازی
 
-### ۱. نصب کتابخانه‌ها
+### ۱. کلون کردن مخزن
+
+```bash
+git clone https://github.com/AlirezaLashkar/bargheman-telegram-bot.git
+cd bargheman-telegram-bot
+```
+
+### ۲. نصب کتابخانه‌ها
 
 در پوشه پروژه دستور زیر را اجرا کنید:
 
@@ -60,7 +67,7 @@ flowchart TD
 pip install -r requirements.txt
 ```
 
-### ۲. ساخت ربات و کانال تلگرام
+### ۳. ساخت ربات و کانال تلگرام
 
 1. در تلگرام به [@BotFather](https://t.me/BotFather) پیام بدهید، دستور `/newbot` را بزنید و **توکن ربات** را کپی کنید.
 2. کانال تلگرام خود را بسازید (یا کانال قبلی را باز کنید) و ربات را به عنوان **Admin** (با دسترسی ارسال پیام `Post Messages`) به کانال اضافه کنید.
@@ -68,7 +75,7 @@ pip install -r requirements.txt
    - اگر کانال عمومی است: `@channel_username`
    - اگر کانال خصوصی است: یک پیام از کانال را به `@userinfobot` یا `@RawDataBot` فوروارد کنید تا آیدی عددی که با `-100` شروع می‌شود را بگیرید.
 
-### ۳. ساخت و تنظیم فایل `config.json`
+### ۴. ساخت و تنظیم فایل `config.json`
 
 ابتدا فایل نمونه را کپی کنید:
 
@@ -99,7 +106,7 @@ copy config.example.json config.json
 - `run_times`: ساعت‌های اجرای روزانه در Task Scheduler (پیش‌فرض `["08:00", "19:00"]`)
 - `bargheman_browser_channel`: مرورگر مورد استفاده برای ورود (`"msedge"` یا `"chrome"`)
 
-### ۴. تست تلگرام و ورود یک‌باره به برق من
+### ۵. تست تلگرام و ورود یک‌باره به برق من
 
 1. تست اتصال به تلگرام:
    ```bash
@@ -119,7 +126,7 @@ copy config.example.json config.json
    run.bat
    ```
 
-### ۵. فعال‌سازی اجرای خودکار روزانه در ویندوز
+### ۶. فعال‌سازی اجرای خودکار روزانه در ویندوز
 
 در پوشه پروژه دستور زیر را در PowerShell اجرا کنید:
 

@@ -52,13 +52,20 @@ flowchart TD
 
 ## 🚀 Setup Guide
 
-### 1. Install Dependencies
+### 1. Clone the Repository
+
+```bash
+git clone https://github.com/AlirezaLashkar/bargheman-telegram-bot.git
+cd bargheman-telegram-bot
+```
+
+### 2. Install Dependencies
 
 ```bash
 pip install -r requirements.txt
 ```
 
-### 2. Create a Telegram Bot & Channel
+### 3. Create a Telegram Bot & Channel
 
 1. Message [@BotFather](https://t.me/BotFather) on Telegram, run `/newbot`, and copy the **Bot Token**.
 2. Create (or open) your Telegram channel and add the bot as an **Administrator** with **Post Messages** permission.
@@ -66,7 +73,7 @@ pip install -r requirements.txt
    - Public channel: `@your_channel_username`
    - Private channel: forward a message from the channel to `@userinfobot` or `@RawDataBot` to get the numeric ID starting with `-100...`.
 
-### 3. Configure `config.json`
+### 4. Configure `config.json`
 
 Copy `config.example.json` to `config.json` and edit it:
 
@@ -88,7 +95,7 @@ Configuration fields:
 | `run_times` | Daily execution times used by `setup_task.ps1` (default: `["08:00", "19:00"]`) |
 | `bargheman_browser_channel` | Browser channel for one-time login (`"msedge"`, `"chrome"`, or `""`) |
 
-### 4. Test Telegram, Log In Once, and Run
+### 5. Test Telegram, Log In Once, and Run
 
 1. Verify Telegram connectivity:
    ```bash
@@ -105,7 +112,7 @@ Configuration fields:
    run.bat
    ```
 
-### 5. Register Daily Windows Task Scheduler Job
+### 6. Register Daily Windows Task Scheduler Job
 
 Run PowerShell in the project folder:
 
