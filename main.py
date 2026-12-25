@@ -27,6 +27,7 @@ from bargheman_client import (
     BarghemanClient,
     BarghemanSessionData,
     collect_fallback_notifications,
+    filter_upcoming_outages,
     login_via_browser,
     merge_upcoming_outages,
 )
@@ -286,6 +287,9 @@ def _execute_run(
             return 1
 
         today = tehran_today()
+        now_tehran = datetime.combine(
+            today, datetime.now(TEHRAN_TZ).time(), tzinfo=TEHRAN_TZ
+        )
         days_ahead = int(config.get("days_ahead", 5))
         from_date = format_jalali(today)
         to_date = format_jalali(today + timedelta(days=days_ahead))
@@ -304,7 +308,8 @@ def _execute_run(
             current_error: str | None = None
 
             try:
-                planned = client.get_planned_blackouts(bill["bill_id"], from_date, to_date)
+                raw_planned = client.get_planned_blackouts(bill["bill_id"], from_date, to_date)
+                planned = filter_upcoming_outages(raw_planned, now=now_tehran)
                 last_known[bill["bill_id"]] = {
                     "fetched_jalali": from_date,
                     "items": planned,
@@ -322,7 +327,8 @@ def _execute_run(
 
             if include_current and not (planned_error and "Network error" in planned_error):
                 try:
-                    current = client.get_current_blackouts(bill["bill_id"], from_date)
+                    raw_current = client.get_current_blackouts(bill["bill_id"], from_date)
+                    current = filter_upcoming_outages(raw_current, now=now_tehran)
                 except BarghemanApiError as exc:
                     current_error = str(exc)
                     logger.warning(
@@ -367,6 +373,7 @@ def _execute_run(
                 notifications=notifications,
                 bill_ids=[r.bill_id for r in failed_reports],
                 from_date=from_date,
+                now=now_tehran,
             )
             for r in failed_reports:
                 cached_entry = last_known.get(r.bill_id) if isinstance(last_known, dict) else None
@@ -385,6 +392,7 @@ def _execute_run(
                     cached_items=cached_items,
                     notification_items=fb["upcoming"],
                     from_date=from_date,
+                    now=now_tehran,
                 )
                 r.fallback_latest = fb["latest_past"]
                 r.last_checked_jalali = cached_date

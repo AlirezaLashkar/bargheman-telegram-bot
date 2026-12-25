@@ -15,6 +15,8 @@ from bargheman_client import (
     BarghemanSessionData,
     _extract_user_from_storage,
     collect_fallback_notifications,
+    filter_upcoming_outages,
+    is_outage_upcoming,
     merge_upcoming_outages,
     parse_blackout_notification,
 )
@@ -219,12 +221,13 @@ class FormatterAndRunTests(unittest.TestCase):
                  patch("main.TelegramNotifier.send_message") as mock_send:
                 from bargheman_client import BarghemanApiError
 
+                tomorrow_jalali = format_jalali(date.today() + timedelta(days=2))
                 mock_bills.return_value = [
                     {"bill_id": "111", "title": "خانه"},
                     {"bill_id": "222", "title": "دفتر"},
                 ]
                 mock_planned.side_effect = [
-                    [{"outage_date": "1405/09/22", "outage_time": "10:00", "address": "تهران"}],
+                    [{"outage_date": tomorrow_jalali, "outage_time": "10:00", "address": "تهران"}],
                     BarghemanApiError("خطا در دریافت اطلاعات از شرکت توزیع برق"),
                 ]
                 mock_current.side_effect = [
@@ -534,6 +537,44 @@ class FormatterAndRunTests(unittest.TestCase):
                     rc = cmd_run(args, MagicMock())
                     self.assertEqual(rc, 0)
                     mock_sess.assert_not_called()
+
+    def test_filter_upcoming_outages_excludes_past_today_and_keeps_active_or_future(self) -> None:
+        # 2026-12-25 19:01 Tehran == 1405/10/04 19:01
+        now = datetime(2026, 12, 25, 19, 1, tzinfo=TEHRAN_TZ)
+        items = [
+            {
+                "outage_date": "1405/10/04",
+                "outage_time": "09:00",
+                "outage_stop_time": "11:00",
+                "outage_number": "past_today_1",
+            },
+            {
+                "outage_date": "1405/10/04",
+                "outage_time": "۱۳:۰۰",
+                "outage_stop_time": "۱۵:۰۰",
+                "outage_number": "past_today_2",
+            },
+            {
+                "outage_date": "1405/10/04",
+                "outage_time": "18:30",
+                "outage_stop_time": "20:30",
+                "outage_number": "active_now",
+            },
+            {
+                "outage_date": "1405/10/05",
+                "outage_time": "11:00",
+                "outage_stop_time": "13:00",
+                "outage_number": "tomorrow",
+            },
+        ]
+        filtered = filter_upcoming_outages(items, now=now)
+        self.assertEqual([x["outage_number"] for x in filtered], ["active_now", "tomorrow"])
+        self.assertFalse(
+            is_outage_upcoming(
+                {"outage_date": "1405/10/03", "outage_time": "22:00", "outage_stop_time": "23:59"},
+                now=now,
+            )
+        )
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@ import requests
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 
-from jalali import to_english_digits
+from jalali import TEHRAN_TZ, format_jalali, to_english_digits
 
 BASE_WEB_URL = "https://bargheman.com"
 API_BASE_URL = "https://api.bargheman.com"
@@ -434,6 +434,59 @@ def _normalize_jalali_date(raw: str | None) -> str:
     return text
 
 
+def _parse_hhmm(raw: Any) -> tuple[int, int] | None:
+    if not raw:
+        return None
+    text = to_english_digits(str(raw)).strip()
+    m = re.match(r"^(\d{1,2})(?::(\d{1,2}))?(?::\d{1,2})?$", text)
+    if not m:
+        return None
+    hour = int(m.group(1))
+    minute = int(m.group(2) or 0)
+    if hour == 24 and minute == 0:
+        return (24, 0)
+    if 0 <= hour <= 23 and 0 <= minute <= 59:
+        return (hour, minute)
+    return None
+
+
+def is_outage_upcoming(item: dict[str, Any], now: datetime | None = None) -> bool:
+    """Return True if an outage has not already ended by the current Tehran time."""
+    current = now or datetime.now(TEHRAN_TZ)
+    current = (
+        current.replace(tzinfo=TEHRAN_TZ)
+        if current.tzinfo is None
+        else current.astimezone(TEHRAN_TZ)
+    )
+    today_jalali = format_jalali(current.date())
+    outage_date = _normalize_jalali_date(item.get("outage_date"))
+    if not outage_date:
+        return True
+    if outage_date < today_jalali:
+        return False
+    if outage_date > today_jalali:
+        return True
+
+    now_hm = (current.hour, current.minute)
+    stop_hm = _parse_hhmm(item.get("outage_stop_time"))
+    if stop_hm is not None:
+        return now_hm < stop_hm
+    start_hm = _parse_hhmm(item.get("outage_time") or item.get("outage_start_time"))
+    if start_hm is not None:
+        return now_hm < start_hm
+    return True
+
+
+def filter_upcoming_outages(
+    items: list[dict[str, Any]],
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Filter out outages whose scheduled date/time has already passed."""
+    return [
+        item for item in items if isinstance(item, dict) and is_outage_upcoming(item, now=now)
+    ]
+
+
 def parse_blackout_notification(item: dict[str, Any]) -> dict[str, str] | None:
     """Parse a Bargheman planned_blackout_report notification body into outage fields."""
     body = str(item.get("body") or "")
@@ -474,8 +527,9 @@ def collect_fallback_notifications(
     notifications: list[dict[str, Any]],
     bill_ids: list[str],
     from_date: str,
+    now: datetime | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Group parsed blackout notifications per bill into upcoming (>= from_date) and latest_past."""
+    """Group parsed blackout notifications per bill into upcoming (not yet ended) and latest_past."""
     normalized_from = _normalize_jalali_date(from_date)
     grouped: dict[str, dict[str, Any]] = {
         to_english_digits(bid): {"upcoming": [], "latest_past": None}
@@ -489,7 +543,9 @@ def collect_fallback_notifications(
         bid = parsed["bill_id"]
         if bid not in grouped:
             continue
-        if parsed["outage_date"] >= normalized_from:
+        if parsed["outage_date"] >= normalized_from and (
+            now is None or is_outage_upcoming(parsed, now=now)
+        ):
             grouped[bid]["upcoming"].append(parsed)
         elif grouped[bid]["latest_past"] is None:
             grouped[bid]["latest_past"] = parsed
@@ -505,6 +561,7 @@ def merge_upcoming_outages(
     cached_items: list[dict[str, Any]],
     notification_items: list[dict[str, Any]],
     from_date: str,
+    now: datetime | None = None,
 ) -> list[dict[str, Any]]:
     """Merge cached PlannedBlackoutsReport rows with My Messages items for >= from_date."""
     normalized_from = _normalize_jalali_date(from_date)
@@ -517,6 +574,8 @@ def merge_upcoming_outages(
                 continue
             outage_date = _normalize_jalali_date(item.get("outage_date"))
             if not outage_date or outage_date < normalized_from:
+                continue
+            if now is not None and not is_outage_upcoming(item, now=now):
                 continue
             start = _normalize_hour(item.get("outage_time") or item.get("outage_start_time"))
             stop = _normalize_hour(item.get("outage_stop_time"))
